@@ -1,0 +1,9 @@
+.env
+*.db
+*.sqlite
+*.sqlite3
+stock_platform
+__pycache__/
+*.pyc
+.venv/
+venv/
