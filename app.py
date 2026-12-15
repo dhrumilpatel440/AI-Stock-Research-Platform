@@ -21,8 +21,12 @@ load_dotenv()
 
 # ---------------- CONFIG ----------------
 
-ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")
-QWEN_URL = "http://localhost:11434/api/chat"
+try:
+    ALPHA_VANTAGE_API_KEY = st.secrets["ALPHA_VANTAGE_API_KEY"]
+except Exception:
+    ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY", "")
+
+QWEN_URL = os.getenv("QWEN_URL", "")
 QWEN_MODEL = "qwen3:8b"
 DB_PATH = "stock_platform.db"
 
