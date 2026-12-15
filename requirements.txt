@@ -1,0 +1,7 @@
+streamlit
+requests
+pandas
+plotly
+yfinance
+python-dotenv
+reportlab
