@@ -5,4 +5,6 @@ numpy
 plotly
 yfinance
 python-dotenv
+reportlab
 fpdf2
+supabase
