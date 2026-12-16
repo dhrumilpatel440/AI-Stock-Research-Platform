@@ -1,15 +1,13 @@
 import streamlit as st
 import requests
 import os
-import sqlite3
-import hashlib
-import secrets
 from datetime import datetime
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import yfinance as yf
 from dotenv import load_dotenv
+from supabase import create_client, Client
 
 try:
     from fpdf import FPDF
@@ -21,14 +19,18 @@ load_dotenv()
 
 # ---------------- CONFIG ----------------
 
-try:
-    ALPHA_VANTAGE_API_KEY = st.secrets["ALPHA_VANTAGE_API_KEY"]
-except Exception:
-    ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY", "")
+def get_secret(key, default=""):
+    try:
+        return st.secrets[key]
+    except Exception:
+        return os.getenv(key, default)
 
-QWEN_URL = os.getenv("QWEN_URL", "")
+
+ALPHA_VANTAGE_API_KEY = get_secret("ALPHA_VANTAGE_API_KEY", "")
+QWEN_URL = get_secret("QWEN_URL", "")
 QWEN_MODEL = "qwen3:8b"
-DB_PATH = "stock_platform.db"
+SUPABASE_URL = get_secret("SUPABASE_URL", "")
+SUPABASE_KEY = get_secret("SUPABASE_KEY", "")
 
 st.set_page_config(
     page_title="AI Stock Research Platform",
@@ -41,6 +43,8 @@ st.set_page_config(
 
 defaults = {
     "user": None,
+    "sb_access_token": None,
+    "sb_refresh_token": None,
     "stock_analysis_context": None,
     "ai_analysis": None,
     "ai_prediction": None,
@@ -102,103 +106,72 @@ section[data-testid="stSidebar"] {
 """, unsafe_allow_html=True)
 
 
-# ---------------- SQLITE DATABASE & AUTH ----------------
+# ---------------- SUPABASE CLIENT & AUTH ----------------
 
-def get_db_connection():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def init_db():
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            email TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            salt TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS portfolio (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            symbol TEXT NOT NULL,
-            quantity REAL NOT NULL,
-            buy_price REAL NOT NULL,
-            added_at TEXT NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS watchlist (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            symbol TEXT NOT NULL,
-            added_at TEXT NOT NULL,
-            UNIQUE(user_id, symbol),
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS alerts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            symbol TEXT NOT NULL,
-            target_price REAL NOT NULL,
-            condition TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'Active',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-
-init_db()
-
-
-def hash_password(password, salt=None):
-    if salt is None:
-        salt = secrets.token_hex(16)
-    pwd_hash = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
-    return pwd_hash, salt
+def get_supabase() -> Client:
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        st.error("SUPABASE_URL and SUPABASE_KEY are missing in Secrets / .env file.")
+        st.stop()
+    client = create_client(SUPABASE_URL, SUPABASE_KEY)
+    if st.session_state.sb_access_token and st.session_state.sb_refresh_token:
+        try:
+            client.auth.set_session(
+                st.session_state.sb_access_token,
+                st.session_state.sb_refresh_token
+            )
+        except Exception:
+            pass
+    return client
 
 
 def signup_user(username, email, password):
-    conn = get_db_connection()
-    cur = conn.cursor()
-    pwd_hash, salt = hash_password(password)
+    sb = get_supabase()
     try:
-        cur.execute(
-            "INSERT INTO users (username, email, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)",
-            (username.strip(), email.strip().lower(), pwd_hash, salt, datetime.now().isoformat())
-        )
-        conn.commit()
-        return True, "Account created successfully! Please log in."
-    except sqlite3.IntegrityError:
-        return False, "Username or email already exists."
-    finally:
-        conn.close()
+        res = sb.auth.sign_up({
+            "email": email.strip().lower(),
+            "password": password,
+            "options": {"data": {"username": username.strip()}}
+        })
+        if res.user:
+            if res.session:
+                return True, "Account created successfully! You can log in now."
+            return True, "Account created! Please check your email to verify, then log in."
+        return False, "Could not create account. Please try again."
+    except Exception as e:
+        return False, f"Signup failed: {e}"
 
 
-def login_user(username, password):
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM users WHERE username = ?", (username.strip(),))
-    row = cur.fetchone()
-    conn.close()
-    if not row:
-        return None
-    pwd_hash, _ = hash_password(password, row["salt"])
-    if secrets.compare_digest(pwd_hash, row["password_hash"]):
-        return {"id": row["id"], "username": row["username"], "email": row["email"]}
-    return None
+def login_user(email, password):
+    sb = get_supabase()
+    try:
+        res = sb.auth.sign_in_with_password({
+            "email": email.strip().lower(),
+            "password": password
+        })
+        if res.user and res.session:
+            meta = res.user.user_metadata or {}
+            username = meta.get("username") or res.user.email.split("@")[0]
+            st.session_state.sb_access_token = res.session.access_token
+            st.session_state.sb_refresh_token = res.session.refresh_token
+            return {
+                "id": res.user.id,
+                "username": username,
+                "email": res.user.email
+            }, None
+        return None, "Invalid email or password."
+    except Exception as e:
+        return None, str(e)
+
+
+def logout_user():
+    try:
+        sb = get_supabase()
+        sb.auth.sign_out()
+    except Exception:
+        pass
+    st.session_state.user = None
+    st.session_state.sb_access_token = None
+    st.session_state.sb_refresh_token = None
 
 
 # ---------------- LIVE PRICE HELPER ----------------
@@ -508,7 +481,7 @@ def calculate_indicators(df):
     return df
 
 
-# ---------------- NEW: SUPPORT & RESISTANCE DETECTOR ----------------
+# ---------------- SUPPORT & RESISTANCE DETECTOR ----------------
 
 def detect_support_resistance(df):
     recent = df.tail(30)
@@ -533,7 +506,7 @@ def detect_support_resistance(df):
     }
 
 
-# ---------------- NEW: RISK METRICS CALCULATOR ----------------
+# ---------------- RISK METRICS CALCULATOR ----------------
 
 def calculate_risk_metrics(df):
     returns = df["Close"].pct_change().dropna()
@@ -559,7 +532,7 @@ def calculate_risk_metrics(df):
     }
 
 
-# ---------------- EXISTING STOCK CONTEXT FOR AI ----------------
+# ---------------- STOCK CONTEXT FOR AI ----------------
 
 def create_stock_context(df, company, symbol, sr_levels=None, risk_metrics=None):
     latest = df.iloc[-1]
@@ -640,7 +613,7 @@ Technical indicators are signals, not guaranteed predictions.
 """
 
 
-# ---------------- EXISTING QWEN AI FUNCTION ----------------
+# ---------------- QWEN AI FUNCTION ----------------
 
 def ask_qwen(question, stock_context=None, custom_system_prompt=None):
     system_prompt = custom_system_prompt or """
@@ -693,7 +666,7 @@ Use only the supplied stock data.
     return content
 
 
-# ---------------- NEW: PDF REPORT GENERATOR ----------------
+# ---------------- PDF REPORT GENERATOR ----------------
 
 def generate_pdf_report(company, symbol, df, sr_levels, risk_metrics, ai_text):
     if not FPDF_AVAILABLE:
@@ -765,11 +738,11 @@ def generate_pdf_report(company, symbol, df, sr_levels, risk_metrics, ai_text):
     return bytes(pdf.output(dest="S").encode("latin-1"))
 
 
-# ---------------- LOGIN / SIGNUP SCREEN ----------------
+# ---------------- LOGIN / SIGNUP SCREEN (SUPABASE AUTH) ----------------
 
 def render_auth_screen():
     st.title("📈 AI Stock Research Platform")
-    st.caption("Sign in to access your Portfolio, Watchlist, Price Alerts, and AI Research Tools.")
+    st.caption("Sign in with Supabase Cloud to access your Portfolio, Watchlist, Price Alerts, and AI Research Tools.")
     st.divider()
 
     col1, col2, col3 = st.columns([1, 2, 1])
@@ -778,17 +751,20 @@ def render_auth_screen():
 
         with tab_login:
             with st.form("login_form"):
-                username = st.text_input("Username")
+                email = st.text_input("Email Address")
                 password = st.text_input("Password", type="password")
                 submitted = st.form_submit_button("Login", use_container_width=True)
                 if submitted:
-                    user = login_user(username, password)
-                    if user:
-                        st.session_state.user = user
-                        st.success(f"Welcome back, {user['username']}!")
-                        st.rerun()
+                    if not email.strip() or not password:
+                        st.warning("Please enter both email and password.")
                     else:
-                        st.error("Invalid username or password.")
+                        user, err = login_user(email, password)
+                        if user:
+                            st.session_state.user = user
+                            st.success(f"Welcome back, {user['username']}!")
+                            st.rerun()
+                        else:
+                            st.error(err or "Invalid email or password.")
 
         with tab_signup:
             with st.form("signup_form"):
@@ -839,7 +815,7 @@ with st.sidebar:
 
     st.divider()
     if st.button("🚪 Logout", use_container_width=True):
-        st.session_state.user = None
+        logout_user()
         st.rerun()
 
 
@@ -852,7 +828,6 @@ if page == "🌐 Market & News":
     st.caption("Live Indian market indices, GDELT company news, AI Sentiment Analyzer, and Stock Search.")
     st.divider()
 
-    # MARKET OVERVIEW
     st.subheader("Indian Market Indices")
     nifty_col, sensex_col = st.columns(2)
     try:
@@ -895,7 +870,6 @@ if page == "🌐 Market & News":
 
     st.divider()
 
-    # COMPANY NEWS + AI NEWS SENTIMENT ANALYZER
     st.subheader("📰 Company News & AI Sentiment Analyzer")
     news_company = st.text_input("Company name for news", value="Reliance Industries")
 
@@ -963,12 +937,11 @@ if page == "🌐 Market & News":
                 st.markdown(f"[Read original article]({article_url})")
             st.divider()
 
-    # STOCK SEARCH
     st.subheader("🔍 Stock Search (Alpha Vantage)")
     search_symbol = st.text_input("Enter company name or stock symbol", placeholder="Example: Reliance")
     if st.button("Search Stock"):
         if not ALPHA_VANTAGE_API_KEY:
-            st.error("Alpha Vantage API key not found in .env file.")
+            st.error("Alpha Vantage API key not found in Secrets / .env file.")
         elif search_symbol.strip():
             try:
                 with st.spinner("Searching stock..."):
@@ -1006,7 +979,7 @@ elif page == "📊 Stock Analysis & AI":
 
     if st.button("📥 Get Stock Data & Run Indicators", use_container_width=True):
         if not ALPHA_VANTAGE_API_KEY:
-            st.error("Alpha Vantage API key not found in .env file.")
+            st.error("Alpha Vantage API key not found in Secrets / .env file.")
         else:
             try:
                 with st.spinner(f"Fetching daily data for {av_symbol}..."):
@@ -1042,7 +1015,6 @@ elif page == "📊 Stock Analysis & AI":
         m3.metric("Volume", f"{latest['Volume']:,.0f}")
         m4.metric("Risk Level", f"{risk['risk_level']} ({risk['volatility']:.1f}% Vol)")
 
-        # SUPPORT & RESISTANCE METRICS
         st.subheader("🎯 Support & Resistance Detector")
         sr_cols = st.columns(5)
         sr_cols[0].metric("Support 2 (S2)", f"₹{sr['Support 2 (S2)']:,.2f}")
@@ -1051,7 +1023,6 @@ elif page == "📊 Stock Analysis & AI":
         sr_cols[3].metric("Resistance 1 (R1)", f"₹{sr['Resistance 1 (R1)']:,.2f}")
         sr_cols[4].metric("Resistance 2 (R2)", f"₹{sr['Resistance 2 (R2)']:,.2f}")
 
-        # CANDLESTICK + S&R CHART
         st.subheader("Candlestick Chart with Support & Resistance")
         fig = go.Figure()
         fig.add_trace(go.Candlestick(
@@ -1067,7 +1038,6 @@ elif page == "📊 Stock Analysis & AI":
         )
         st.plotly_chart(fig, use_container_width=True)
 
-        # TECHNICAL CHARTS IN TABS
         t1, t2, t3, t4, t5 = st.tabs(["SMA", "RSI", "MACD", "Volume", "Recent History"])
         with t1:
             sma_fig = go.Figure()
@@ -1100,7 +1070,6 @@ elif page == "📊 Stock Analysis & AI":
 
         st.divider()
 
-        # AI TECHNICAL ANALYSIS + AI PREDICTION & RISK ANALYSIS + PDF REPORT
         st.subheader("🤖 AI Analysis, Prediction & PDF Export")
         acol1, acol2, acol3 = st.columns(3)
 
@@ -1159,7 +1128,6 @@ elif page == "📊 Stock Analysis & AI":
 
     st.divider()
 
-    # EXISTING QWEN AI ASSISTANT
     st.subheader("💬 Qwen AI Stock Assistant")
     question = st.text_input("Ask a question about the stock market", placeholder="Example: Explain RSI and MACD for this stock")
     if st.button("Ask AI"):
@@ -1176,7 +1144,7 @@ elif page == "📊 Stock Analysis & AI":
 
 
 # =====================================================================
-# PAGE 3: FUNDAMENTALS & FINANCIAL STATEMENTS (EXISTING INTACT)
+# PAGE 3: FUNDAMENTALS & FINANCIAL STATEMENTS
 # =====================================================================
 
 elif page == "🏢 Fundamentals & Financials":
@@ -1264,7 +1232,7 @@ elif page == "🏢 Fundamentals & Financials":
 
 
 # =====================================================================
-# PAGE 4: STOCK COMPARISON DASHBOARD (NEW)
+# PAGE 4: STOCK COMPARISON DASHBOARD
 # =====================================================================
 
 elif page == "⚖️ Stock Comparison":
@@ -1317,14 +1285,15 @@ elif page == "⚖️ Stock Comparison":
 
 
 # =====================================================================
-# PAGE 5: PORTFOLIO TRACKER & STOCK WATCHLIST (NEW - SQLITE)
+# PAGE 5: PORTFOLIO TRACKER & STOCK WATCHLIST (SUPABASE CLOUD)
 # =====================================================================
 
 elif page == "💼 Portfolio & Watchlist":
     st.title("💼 Portfolio Tracker & Watchlist")
-    st.caption("All holdings and watchlist items are saved in your SQLite database.")
+    st.caption("All holdings and watchlist items are saved permanently in Supabase Cloud.")
     st.divider()
 
+    sb = get_supabase()
     tab_port, tab_watch = st.tabs(["📊 My Portfolio", "⭐ My Watchlist"])
 
     # --- PORTFOLIO TAB ---
@@ -1336,19 +1305,30 @@ elif page == "💼 Portfolio & Watchlist":
             p_price = p3.number_input("Buy Price (₹)", min_value=0.01, value=1000.0, step=10.0)
             if st.form_submit_button("➕ Add to Portfolio"):
                 if p_sym:
-                    conn = get_db_connection()
-                    conn.execute(
-                        "INSERT INTO portfolio (user_id, symbol, quantity, buy_price, added_at) VALUES (?, ?, ?, ?, ?)",
-                        (user["id"], p_sym, p_qty, p_price, datetime.now().isoformat())
-                    )
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Added {p_qty} shares of {p_sym}.")
-                    st.rerun()
+                    try:
+                        sb.table("portfolio").insert({
+                            "user_id": user["id"],
+                            "symbol": p_sym,
+                            "quantity": float(p_qty),
+                            "buy_price": float(p_price),
+                        }).execute()
+                        st.success(f"Added {p_qty} shares of {p_sym}.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not add holding: {e}")
 
-        conn = get_db_connection()
-        holdings = conn.execute("SELECT * FROM portfolio WHERE user_id = ?", (user["id"],)).fetchall()
-        conn.close()
+        try:
+            holdings = (
+                sb.table("portfolio")
+                .select("*")
+                .eq("user_id", user["id"])
+                .order("id", desc=True)
+                .execute()
+                .data
+            )
+        except Exception as e:
+            st.error(f"Error loading portfolio: {e}")
+            holdings = []
 
         if holdings:
             port_rows = []
@@ -1385,11 +1365,11 @@ elif page == "💼 Portfolio & Watchlist":
 
             del_id = st.selectbox("Select Holding ID to remove", [h["id"] for h in holdings])
             if st.button("🗑️ Remove Selected Holding"):
-                conn = get_db_connection()
-                conn.execute("DELETE FROM portfolio WHERE id = ? AND user_id = ?", (del_id, user["id"]))
-                conn.commit()
-                conn.close()
-                st.rerun()
+                try:
+                    sb.table("portfolio").delete().eq("id", del_id).eq("user_id", user["id"]).execute()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error removing holding: {e}")
         else:
             st.info("Your portfolio is empty. Add your first stock above.")
 
@@ -1398,23 +1378,31 @@ elif page == "💼 Portfolio & Watchlist":
         w1, w2 = st.columns([3, 1])
         w_sym = w1.text_input("Add Symbol to Watchlist", placeholder="TCS.NS").strip().upper()
         if w2.button("➕ Add", use_container_width=True) and w_sym:
-            conn = get_db_connection()
             try:
-                conn.execute(
-                    "INSERT INTO watchlist (user_id, symbol, added_at) VALUES (?, ?, ?)",
-                    (user["id"], w_sym, datetime.now().isoformat())
-                )
-                conn.commit()
+                sb.table("watchlist").insert({
+                    "user_id": user["id"],
+                    "symbol": w_sym,
+                }).execute()
                 st.success(f"{w_sym} added to watchlist.")
-            except sqlite3.IntegrityError:
-                st.warning(f"{w_sym} is already in your watchlist.")
-            finally:
-                conn.close()
-            st.rerun()
+                st.rerun()
+            except Exception as e:
+                if "duplicate" in str(e).lower() or "23505" in str(e):
+                    st.warning(f"{w_sym} is already in your watchlist.")
+                else:
+                    st.error(f"Error adding to watchlist: {e}")
 
-        conn = get_db_connection()
-        w_items = conn.execute("SELECT * FROM watchlist WHERE user_id = ?", (user["id"],)).fetchall()
-        conn.close()
+        try:
+            w_items = (
+                sb.table("watchlist")
+                .select("*")
+                .eq("user_id", user["id"])
+                .order("id", desc=True)
+                .execute()
+                .data
+            )
+        except Exception as e:
+            st.error(f"Error loading watchlist: {e}")
+            w_items = []
 
         if w_items:
             for item in w_items:
@@ -1428,23 +1416,25 @@ elif page == "💼 Portfolio & Watchlist":
                     c2.write("N/A")
                     c3.write("N/A")
                 if c4.button("❌", key=f"del_w_{item['id']}"):
-                    conn = get_db_connection()
-                    conn.execute("DELETE FROM watchlist WHERE id = ? AND user_id = ?", (item["id"], user["id"]))
-                    conn.commit()
-                    conn.close()
-                    st.rerun()
+                    try:
+                        sb.table("watchlist").delete().eq("id", item["id"]).eq("user_id", user["id"]).execute()
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error removing item: {e}")
         else:
             st.info("No stocks in your watchlist yet.")
 
 
 # =====================================================================
-# PAGE 6: PRICE ALERTS & NOTIFICATIONS (NEW - SQLITE)
+# PAGE 6: PRICE ALERTS & NOTIFICATIONS (SUPABASE CLOUD)
 # =====================================================================
 
 elif page == "🔔 Price Alerts":
     st.title("🔔 Price Alerts & Notifications")
     st.caption("Set target prices and check live triggers against Yahoo Finance data.")
     st.divider()
+
+    sb = get_supabase()
 
     with st.form("alert_form"):
         a1, a2, a3 = st.columns(3)
@@ -1453,23 +1443,35 @@ elif page == "🔔 Price Alerts":
         a_target = a3.number_input("Target Price (₹)", min_value=0.01, value=1500.0, step=10.0)
         if st.form_submit_button("🔔 Create Price Alert"):
             if a_sym:
-                conn = get_db_connection()
-                conn.execute(
-                    "INSERT INTO alerts (user_id, symbol, target_price, condition, status, created_at) VALUES (?, ?, ?, ?, 'Active', ?)",
-                    (user["id"], a_sym, a_target, a_cond, datetime.now().isoformat())
-                )
-                conn.commit()
-                conn.close()
-                st.success(f"Alert set for {a_sym} {a_cond} ₹{a_target:,.2f}")
-                st.rerun()
+                try:
+                    sb.table("alerts").insert({
+                        "user_id": user["id"],
+                        "symbol": a_sym,
+                        "target_price": float(a_target),
+                        "condition": a_cond,
+                        "status": "Active",
+                    }).execute()
+                    st.success(f"Alert set for {a_sym} {a_cond} ₹{a_target:,.2f}")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not create alert: {e}")
 
     if st.button("🔄 Check Alerts Now"):
         get_live_quote.clear()
         st.rerun()
 
-    conn = get_db_connection()
-    alerts = conn.execute("SELECT * FROM alerts WHERE user_id = ? ORDER BY id DESC", (user["id"],)).fetchall()
-    conn.close()
+    try:
+        alerts = (
+            sb.table("alerts")
+            .select("*")
+            .eq("user_id", user["id"])
+            .order("id", desc=True)
+            .execute()
+            .data
+        )
+    except Exception as e:
+        st.error(f"Error loading alerts: {e}")
+        alerts = []
 
     if alerts:
         for al in alerts:
@@ -1499,11 +1501,11 @@ elif page == "🔔 Price Alerts":
                     )
             with col_del:
                 if st.button("🗑️", key=f"del_al_{al['id']}"):
-                    conn = get_db_connection()
-                    conn.execute("DELETE FROM alerts WHERE id = ? AND user_id = ?", (al["id"], user["id"]))
-                    conn.commit()
-                    conn.close()
-                    st.rerun()
+                    try:
+                        sb.table("alerts").delete().eq("id", al["id"]).eq("user_id", user["id"]).execute()
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error deleting alert: {e}")
     else:
         st.info("No price alerts set yet.")
 
