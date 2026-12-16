@@ -735,8 +735,7 @@ def generate_pdf_report(company, symbol, df, sr_levels, risk_metrics, ai_text):
         "Historical data and AI outputs do not guarantee future market performance."
     )
 
-    return bytes(pdf.output(dest="S").encode("latin-1"))
-
+    return bytes(pdf.output())
 
 # ---------------- LOGIN / SIGNUP SCREEN (SUPABASE AUTH) ----------------
 
