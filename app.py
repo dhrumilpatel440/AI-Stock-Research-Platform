@@ -64,43 +64,97 @@ for k, v in defaults.items():
 
 st.markdown("""
 <style>
-.stApp {
-    background: linear-gradient(180deg, #0b0f19 0%, #0e1117 100%);
-    color: #f0f2f6;
+:root {
+    --app-bg: #0b1020;
+    --panel: #121a2b;
+    --panel-soft: #182338;
+    --line: #293750;
+    --text-main: #eef3ff;
+    --text-muted: #9eacc4;
+    --accent: #56a8ff;
+    --accent-2: #7c6cff;
 }
-h1, h2, h3, h4 {
-    color: #ffffff;
-    font-weight: 600;
+.stApp {
+    background: radial-gradient(ellipse at 12% 0%, #172541 0%, #0b1020 42%, #090e18 100%);
+    color: var(--text-main);
+}
+.block-container {
+    max-width: 1440px;
+    padding-top: 2.1rem;
+    padding-bottom: 3rem;
+}
+[data-testid="stHeader"] { background: rgba(9, 14, 24, .78); }
+h1, h2, h3, h4 { color: #f5f8ff; font-weight: 700; letter-spacing: -0.025em; }
+h1 { margin-bottom: .25rem; }
+[data-testid="stCaptionContainer"] p { color: var(--text-muted); }
+hr { border-color: var(--line); opacity: .8; }
+section[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #111a2c 0%, #0c1423 100%);
+    border-right: 1px solid var(--line);
+}
+section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2 {
+    color: #f4f7ff; font-size: 1.25rem;
+}
+section[data-testid="stSidebar"] [data-testid="stRadio"] label {
+    border-radius: 10px; padding: 7px 9px; transition: background .2s ease;
+}
+section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+    background: #1c2a42;
 }
 div[data-testid="stMetric"] {
-    background: linear-gradient(145deg, #161d2d, #1c2333);
-    padding: 16px 18px;
-    border-radius: 12px;
-    border: 1px solid #2b354b;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    background: linear-gradient(145deg, #17243a, #121c2e);
+    padding: 18px 20px; border-radius: 15px;
+    border: 1px solid #2d4262;
+    box-shadow: 0 8px 24px rgba(0,0,0,.20);
 }
-section[data-testid="stSidebar"] {
-    background-color: #111622;
-    border-right: 1px solid #232b3e;
+div[data-testid="stMetricLabel"] { color: #aebbd1; }
+div[data-testid="stMetricValue"] { color: #f5f8ff; font-weight: 700; }
+.stButton > button, .stFormSubmitButton > button {
+    border-radius: 10px; min-height: 2.65rem; font-weight: 650;
+    border: 1px solid #3b5b86;
+    background: linear-gradient(110deg, #2463a8, #4a55a8);
+    color: white; transition: all .18s ease;
 }
-.stButton > button {
-    border-radius: 8px;
-    font-weight: 500;
-    border: 1px solid #303849;
+.stButton > button:hover, .stFormSubmitButton > button:hover {
+    border-color: #8cc5ff; color: white;
+    box-shadow: 0 5px 18px rgba(56,132,220,.22);
+    transform: translateY(-1px);
 }
+[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea, [data-testid="stSelectbox"] div[data-baseweb="select"] {
+    background-color: #111b2c; border-radius: 9px;
+}
+[data-testid="stTabs"] [role="tab"] { font-weight: 650; }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] {
+    color: #83c2ff;
+}
+[data-testid="stExpander"] {
+    border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(18, 26, 43, .55);
+}
+[data-testid="stDataFrame"], [data-testid="stTable"] {
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+}
+[data-testid="stAlert"] { border-radius: 11px; }
 .alert-triggered {
-    background-color: #3b1d24;
-    border-left: 4px solid #ff4b4b;
-    padding: 12px 16px;
-    border-radius: 8px;
-    margin-bottom: 10px;
+    background-color: #351d2b; border-left: 4px solid #ff647c;
+    padding: 13px 16px; border-radius: 9px; margin-bottom: 10px;
 }
 .alert-ok {
-    background-color: #162a22;
-    border-left: 4px solid #00c853;
-    padding: 12px 16px;
-    border-radius: 8px;
-    margin-bottom: 10px;
+    background-color: #142d2a; border-left: 4px solid #38d6a4;
+    padding: 13px 16px; border-radius: 9px; margin-bottom: 10px;
+}
+.app-topbar {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 12px; flex-wrap: wrap; margin: 0 0 1.2rem 0;
+    padding: 12px 16px; border: 1px solid #293750; border-radius: 13px;
+    background: linear-gradient(100deg, rgba(25,42,68,.92), rgba(20,28,48,.86));
+}
+.app-topbar .brand { color: #f3f7ff; font-weight: 750; letter-spacing: .01em; }
+.app-topbar .tag { color: #9fcfff; font-size: .78rem; font-weight: 700; letter-spacing: .09em; }
+@media (max-width: 700px) {
+    .block-container { padding-left: 1rem; padding-right: 1rem; }
+    .app-topbar { align-items: flex-start; flex-direction: column; }
 }
 </style>
 """, unsafe_allow_html=True)
@@ -737,6 +791,7 @@ def generate_pdf_report(company, symbol, df, sr_levels, risk_metrics, ai_text):
 
     return bytes(pdf.output())
 
+
 # ---------------- LOGIN / SIGNUP SCREEN (SUPABASE AUTH) ----------------
 
 def render_auth_screen():
@@ -817,6 +872,11 @@ with st.sidebar:
         logout_user()
         st.rerun()
 
+st.markdown(
+    "<div class='app-topbar'><span class='brand'>📈 AI STOCK RESEARCH</span>"
+    "<span class='tag'>INDIAN MARKETS&nbsp; • &nbsp;RESEARCH&nbsp; • &nbsp;INSIGHTS</span></div>",
+    unsafe_allow_html=True
+)
 
 # =====================================================================
 # PAGE 1: MARKET OVERVIEW, NEWS SENTIMENT ANALYZER & STOCK SEARCH
