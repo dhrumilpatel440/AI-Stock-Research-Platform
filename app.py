@@ -713,7 +713,8 @@ Use only the supplied stock data.
         "keep_alive": "10m"
     }
     response = requests.post(QWEN_URL, json=payload, headers={"Authorization": f"Bearer {QWEN_API_KEY}"}, timeout=(10, 600))
-    response.raise_for_status()
+    if response.status_code != 200:
+    raise ValueError(f"Ollama API Error {response.status_code}: {response.text}")
     result = response.json()
     content = result.get("message", {}).get("content", "")
     if not content.strip():
