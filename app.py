@@ -27,7 +27,8 @@ def get_secret(key, default=""):
 
 
 ALPHA_VANTAGE_API_KEY = get_secret("ALPHA_VANTAGE_API_KEY", "")
-QWEN_URL = get_secret("QWEN_URL", "")
+QWEN_URL = get_secret("QWEN_URL", "https://ollama.com/api/chat")
+QWEN_API_KEY = get_secret("QWEN_API_KEY", "")
 QWEN_MODEL = "qwen3:8b"
 SUPABASE_URL = get_secret("SUPABASE_URL", "")
 SUPABASE_KEY = get_secret("SUPABASE_KEY", "")
@@ -711,7 +712,12 @@ Use only the supplied stock data.
         },
         "keep_alive": "10m"
     }
-    response = requests.post(QWEN_URL, json=payload, timeout=(10, 600))
+   response = requests.post(
+    QWEN_URL,
+    json=payload,
+    headers={"Authorization": f"Bearer {QWEN_API_KEY}"},
+    timeout=(10, 600)
+)
     response.raise_for_status()
     result = response.json()
     content = result.get("message", {}).get("content", "")
