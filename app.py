@@ -5,6 +5,7 @@ from datetime import datetime
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+
 import yfinance as yf
 from dotenv import load_dotenv
 from supabase import create_client, Client
@@ -27,9 +28,9 @@ def get_secret(key, default=""):
 
 
 ALPHA_VANTAGE_API_KEY = get_secret("ALPHA_VANTAGE_API_KEY", "")
-QWEN_URL = get_secret("QWEN_URL", "https://ollama.com/api/chat")
-QWEN_API_KEY = get_secret("QWEN_API_KEY", "")
-QWEN_MODEL = "gemma4"
+GEMINI_API_KEY = get_secret("GEMINI_API_KEY", "")
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 SUPABASE_URL = get_secret("SUPABASE_URL", "")
 SUPABASE_KEY = get_secret("SUPABASE_KEY", "")
 
@@ -668,12 +669,15 @@ Technical indicators are signals, not guaranteed predictions.
 """
 
 
-# ---------------- QWEN AI FUNCTION ----------------
+# ---------------- GEMINI AI FUNCTION ----------------
 
-def ask_qwen(question, stock_context=None, custom_system_prompt=None):
+def ask_gemini(question, stock_context=None, custom_system_prompt=None):
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY is missing in Streamlit Secrets.")
+
     system_prompt = custom_system_prompt or """
 You are a professional AI Stock Market Research Assistant.
-Give short, clear and structured answers.
+Give clear, structured, useful answers.
 If stock data is provided:
 1. Analyze only the supplied stock data.
 2. Explain SMA 20 and SMA 50 trend, RSI status, MACD and Signal Line.
@@ -682,6 +686,7 @@ If stock data is provided:
 5. Never guarantee future predictions or give guaranteed buy/sell instructions.
 Use simple professional English. This is educational research only.
 """
+
     user_message = question
     if stock_context:
         user_message = f"""
@@ -692,33 +697,59 @@ Analyze the following stock data carefully.
 QUESTION:
 {question}
 
-Keep the report concise, structured, and easy to understand.
+Keep the report structured and easy to understand.
 Use only the supplied stock data.
 """
-    user_message += "\n/no_think"
 
     payload = {
-        "model": QWEN_MODEL,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message}
-        ],
-        "stream": False,
-        "think": False,
-        "options": {
-            "temperature": 0.2,
-            "num_predict": 500,
-            "num_ctx": 4096
+        "systemInstruction": {
+            "parts": [{"text": system_prompt}]
         },
-        "keep_alive": "10m"
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": user_message}]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": 1200
+        }
     }
-    response = requests.post(QWEN_URL, json=payload, headers={"Authorization": f"Bearer {QWEN_API_KEY}"}, timeout=(10, 600))
+
+    response = requests.post(
+        GEMINI_URL,
+        json=payload,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        },
+        timeout=(15, 120)
+    )
+
     if response.status_code != 200:
-        raise ValueError(f"Ollama API Error {response.status_code}: {response.text}")
+        try:
+            error_detail = response.json().get("error", {}).get("message", response.text)
+        except ValueError:
+            error_detail = response.text
+        raise ValueError(f"Gemini API Error {response.status_code}: {error_detail}")
+
     result = response.json()
-    content = result.get("message", {}).get("content", "")
-    if not content.strip():
-        raise ValueError("Qwen returned an empty response. Please try again.")
+    candidates = result.get("candidates", [])
+    if not candidates:
+        prompt_feedback = result.get("promptFeedback", {})
+        block_reason = prompt_feedback.get("blockReason", "No candidate returned")
+        raise ValueError(f"Gemini did not return a response: {block_reason}")
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    content = "\n".join(
+        part.get("text", "") for part in parts if part.get("text")
+    ).strip()
+
+    if not content:
+        finish_reason = candidates[0].get("finishReason", "Unknown")
+        raise ValueError(f"Gemini returned an empty response. Finish reason: {finish_reason}")
+
     return content
 
 
@@ -961,7 +992,7 @@ if page == "🌐 Market & News":
                 f"- {a.get('title', 'Untitled')}" for a in st.session_state.reliance_news[:10]
             )
             try:
-                with st.spinner("Qwen is analyzing news sentiment..."):
+                with st.spinner("Gemini is analyzing news sentiment..."):
                     sentiment_prompt = (
                         f"Analyze the sentiment of these recent news headlines for {news_company}:\n\n"
                         f"{headlines}\n\n"
@@ -972,7 +1003,7 @@ if page == "🌐 Market & News":
                         "4. Key Negative/Risk Drivers\n"
                         "5. Short Summary"
                     )
-                    st.session_state.news_sentiment = ask_qwen(sentiment_prompt)
+                    st.session_state.news_sentiment = ask_gemini(sentiment_prompt)
             except Exception as e:
                 st.error(f"AI Sentiment error: {e}")
 
@@ -1137,8 +1168,8 @@ elif page == "📊 Stock Analysis & AI":
         with acol1:
             if st.button("📋 Run AI Technical Analysis", use_container_width=True):
                 try:
-                    with st.spinner("Qwen is analyzing technical indicators..."):
-                        st.session_state.ai_analysis = ask_qwen(
+                    with st.spinner("Gemini is analyzing technical indicators..."):
+                        st.session_state.ai_analysis = ask_gemini(
                             "Give a complete technical analysis: Overall Trend, SMA, RSI, MACD, Support/Resistance, Positive Signals, Negative Signals, and Conclusion.",
                             st.session_state.stock_analysis_context
                         )
@@ -1148,8 +1179,8 @@ elif page == "📊 Stock Analysis & AI":
         with acol2:
             if st.button("🔮 AI Prediction & Risk Analysis", use_container_width=True):
                 try:
-                    with st.spinner("Qwen is generating scenario outlook & risk analysis..."):
-                        st.session_state.ai_prediction = ask_qwen(
+                    with st.spinner("Gemini is generating scenario outlook & risk analysis..."):
+                        st.session_state.ai_prediction = ask_gemini(
                             "Based strictly on the indicators, volatility, max drawdown, and support/resistance levels, provide: "
                             "1. Short-Term Bias (Bullish / Neutral / Bearish), "
                             "2. Key Upside & Downside Watch Levels, "
@@ -1189,17 +1220,17 @@ elif page == "📊 Stock Analysis & AI":
 
     st.divider()
 
-    st.subheader("💬 Qwen AI Stock Assistant")
+    st.subheader("💬 Gemini AI Stock Assistant")
     question = st.text_input("Ask a question about the stock market", placeholder="Example: Explain RSI and MACD for this stock")
     if st.button("Ask AI"):
         if question.strip():
             try:
-                with st.spinner("Qwen is thinking..."):
-                    answer = ask_qwen(question, st.session_state.stock_analysis_context)
+                with st.spinner("Gemini is thinking..."):
+                    answer = ask_gemini(question, st.session_state.stock_analysis_context)
                 st.markdown("### AI Response")
                 st.write(answer)
             except Exception as e:
-                st.error(f"Qwen error: {e}")
+                st.error(f"Gemini error: {e}")
         else:
             st.warning("Please enter a question.")
 
