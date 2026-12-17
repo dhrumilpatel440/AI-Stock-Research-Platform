@@ -29,7 +29,7 @@ def get_secret(key, default=""):
 ALPHA_VANTAGE_API_KEY = get_secret("ALPHA_VANTAGE_API_KEY", "")
 QWEN_URL = get_secret("QWEN_URL", "https://ollama.com/api/chat")
 QWEN_API_KEY = get_secret("QWEN_API_KEY", "")
-QWEN_MODEL = "glm-5.3-flash:cloud"
+QWEN_MODEL = "gemma4"
 SUPABASE_URL = get_secret("SUPABASE_URL", "")
 SUPABASE_KEY = get_secret("SUPABASE_KEY", "")
 
