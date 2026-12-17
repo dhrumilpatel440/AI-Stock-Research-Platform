@@ -712,12 +712,7 @@ Use only the supplied stock data.
         },
         "keep_alive": "10m"
     }
-   response = requests.post(
-    QWEN_URL,
-    json=payload,
-    headers={"Authorization": f"Bearer {QWEN_API_KEY}"},
-    timeout=(10, 600)
-)
+    response = requests.post(QWEN_URL, json=payload, headers={"Authorization": f"Bearer {QWEN_API_KEY}"}, timeout=(10, 600))
     response.raise_for_status()
     result = response.json()
     content = result.get("message", {}).get("content", "")
