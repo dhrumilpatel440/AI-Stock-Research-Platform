@@ -352,9 +352,10 @@ def get_market_index_data(symbol):
 
 # ---------------- EXISTING FREE COMPANY NEWS API ----------------
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_company_news(company_name):
     url = "https://api.gdeltproject.org/api/v2/doc/doc"
+
     params = {
         "query": f'"{company_name}"',
         "mode": "ArtList",
@@ -363,13 +364,32 @@ def get_company_news(company_name):
         "sort": "DateDesc",
         "maxrecords": 10
     }
-    headers = {"User-Agent": "AI-Stock-Research-Platform/1.0"}
-    response = requests.get(url, params=params, headers=headers, timeout=25)
+
+    headers = {
+        "User-Agent": "AI-Stock-Research-Platform/1.0"
+    }
+
+    response = requests.get(
+        url,
+        params=params,
+        headers=headers,
+        timeout=25
+    )
+
+    if response.status_code == 429:
+        raise ValueError(
+            "News API is temporarily busy. Please wait 15-30 minutes and try again."
+        )
+
     response.raise_for_status()
+
     try:
         data = response.json()
     except ValueError:
-        raise ValueError("News provider returned an unexpected response. Please try later.")
+        raise ValueError(
+            "News provider returned an unexpected response. Please try later."
+        )
+
     return data.get("articles", [])
 
 
